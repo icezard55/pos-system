@@ -426,6 +426,7 @@ export default function PosClient({
       const sameGroup = group && bcMatches.every((p) => (p.variant_group ?? "").trim() === group);
       if (sameGroup) {
         setVariantPopupGroup(group);
+        playScanSound("warn");
         setScanMsg(`บาร์โค้ดนี้มีหลายเบอร์ — กรุณาเลือกเบอร์`);
         window.setTimeout(() => setScanMsg(null), 2500);
         return;
@@ -435,12 +436,15 @@ export default function PosClient({
     const exact = skuMatch ?? bcMatches[0];
     if (exact) {
       if (!exact.no_stock_tracking && exact.stock_qty <= 0) {
+        playScanSound("error");
         setScanMsg(`"${exact.name}" สินค้าหมดสต๊อก`);
       } else {
         addToCart(exact);
+        playScanSound("ok");
         setScanMsg(`เพิ่ม "${exact.name}" แล้ว`);
       }
     } else {
+      playScanSound("error");
       setScanMsg(`ไม่พบสินค้ารหัส "${rawCode}"`);
     }
     window.setTimeout(() => setScanMsg(null), 2500);
@@ -454,45 +458,163 @@ export default function PosClient({
     setSearch("");
   }
 
+  // เสียงยืนยันตอนสแกน (WebAudio — ไม่ต้องมีไฟล์เสียง): ติ๊ด = เพิ่มสำเร็จ, สองจังหวะต่ำ = ไม่พบ/หมด, สูง-ต่ำ = ต้องเลือกเบอร์
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const [scanSound, setScanSound] = useState(true);
+  useEffect(() => {
+    try { if (localStorage.getItem("pos-scan-sound") === "off") setScanSound(false); } catch {}
+  }, []);
+  function toggleScanSound() {
+    setScanSound((v) => {
+      try { localStorage.setItem("pos-scan-sound", v ? "off" : "on"); } catch {}
+      return !v;
+    });
+  }
+  // ปลดล็อกเสียงตอนผู้ใช้กดเปิดกล้อง (เบราว์เซอร์มือถือไม่ให้เล่นเสียงถ้ายังไม่เคยแตะหน้าจอ)
+  function unlockAudio() {
+    try {
+      const AC = (window.AudioContext || (window as any).webkitAudioContext) as typeof AudioContext | undefined;
+      if (!AC) return;
+      if (!audioCtxRef.current) audioCtxRef.current = new AC();
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") ctx.resume();
+      const b = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {}
+  }
+  function playScanSound(kind: "ok" | "error" | "warn") {
+    try {
+      if (!scanSound) return;
+      const AC = (window.AudioContext || (window as any).webkitAudioContext) as typeof AudioContext | undefined;
+      if (!AC) return;
+      if (!audioCtxRef.current) audioCtxRef.current = new AC();
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") ctx.resume();
+      const tone = (freq: number, start: number, dur: number, type: OscillatorType = "square") => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = type;
+        o.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, ctx.currentTime + start);
+        g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + start + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + start + dur);
+        o.connect(g).connect(ctx.destination);
+        o.start(ctx.currentTime + start);
+        o.stop(ctx.currentTime + start + dur + 0.02);
+      };
+      if (kind === "ok") tone(1800, 0, 0.09);
+      else if (kind === "warn") { tone(1200, 0, 0.08); tone(800, 0.1, 0.1); }
+      else { tone(300, 0, 0.14, "sawtooth"); tone(300, 0.2, 0.14, "sawtooth"); }
+      if (navigator.vibrate) navigator.vibrate(kind === "ok" ? 40 : [80, 60, 80]);
+    } catch {}
+  }
+
   // Camera-based barcode scanning for phones/tablets with no external scanner attached.
   const [showCameraScan, setShowCameraScan] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [torchOn, setTorchOn] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [scanFlash, setScanFlash] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const zxingReaderRef = useRef<any>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const lastScanRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
+
+  async function toggleTorch() {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: !torchOn } as any] });
+      setTorchOn((v) => !v);
+    } catch {}
+  }
 
   useEffect(() => {
     if (!showCameraScan) return;
     let cancelled = false;
+    let timer: number | null = null;
     setCameraError(null);
+    setTorchOn(false);
+
+    // ยืนยันซ้ำก่อนรับ: ต้องอ่านได้รหัสเดียวกัน 2 ครั้งติดกันภายใน ~0.8 วินาที ลดการอ่านผิด
+    // (บาร์โค้ดเส้นๆ ที่ภาพเบลอ อาจถอดรหัสเพี้ยนเป็นเลขอื่นได้)
+    const pending = { code: "", count: 0, at: 0 };
+    const onDetected = (code: string) => {
+      const now = Date.now();
+      if (code === lastScanRef.current.code && now - lastScanRef.current.at < 2000) return; // ยังอยู่หน้ากล้อง
+      if (pending.code === code && now - pending.at < 800) pending.count++;
+      else { pending.code = code; pending.count = 1; }
+      pending.at = now;
+      if (pending.count < 2) return;
+      pending.count = 0;
+      lastScanRef.current = { code, at: now };
+      setScanFlash(true);
+      window.setTimeout(() => setScanFlash(false), 250);
+      tryAddByCode(code);
+    };
+
     (async () => {
       try {
-        const { BrowserMultiFormatReader } = await import("@zxing/browser");
-        if (cancelled) return;
-        const reader = new BrowserMultiFormatReader();
-        zxingReaderRef.current = reader;
-        await reader.decodeFromConstraints(
-          { video: { facingMode: "environment" } },
-          videoRef.current!,
-          (result) => {
-            if (!result) return;
-            const code = result.getText();
-            const now = Date.now();
-            // Debounce: a video stream fires the callback many times per second, so avoid adding
-            // the exact same code repeatedly while it's still sitting in front of the camera.
-            if (code === lastScanRef.current.code && now - lastScanRef.current.at < 2000) return;
-            lastScanRef.current = { code, at: now };
-            tryAddByCode(code);
-          }
-        );
+        const constraints: MediaStreamConstraints = {
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            advanced: [{ focusMode: "continuous" } as any],
+          },
+          audio: false,
+        };
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+        streamRef.current = stream;
+        const video = videoRef.current!;
+        video.srcObject = stream;
+        await video.play();
+        const caps: any = stream.getVideoTracks()[0]?.getCapabilities?.() ?? {};
+        setTorchSupported(!!caps.torch);
+
+        // ตัวอ่านแบบเนทีฟของเบราว์เซอร์ (Chrome/Android) เร็วและแม่นกว่า — ไม่มีก็ใช้ ZXing แทน
+        const BD = (window as any).BarcodeDetector;
+        if (BD) {
+          const formats = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"];
+          const detector = new BD({ formats });
+          timer = window.setInterval(async () => {
+            if (cancelled || video.readyState < 2) return;
+            try {
+              const found = await detector.detect(video);
+              if (found && found[0]?.rawValue) onDetected(found[0].rawValue);
+            } catch {}
+          }, 100);
+        } else {
+          const { BrowserMultiFormatReader } = await import("@zxing/browser");
+          const { DecodeHintType, BarcodeFormat } = await import("@zxing/library");
+          if (cancelled) return;
+          const hints = new Map();
+          hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+            BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A, BarcodeFormat.UPC_E,
+            BarcodeFormat.CODE_128, BarcodeFormat.CODE_39, BarcodeFormat.ITF, BarcodeFormat.QR_CODE,
+          ]);
+          hints.set(DecodeHintType.TRY_HARDER, true);
+          const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 60 });
+          zxingReaderRef.current = reader;
+          await reader.decodeFromVideoElement(video, (result) => {
+            if (result) onDetected(result.getText());
+          });
+        }
       } catch (err: any) {
         if (!cancelled) setCameraError(err?.message ?? "เปิดกล้องไม่สำเร็จ กรุณาอนุญาตให้เว็บไซต์ใช้กล้อง");
       }
     })();
     return () => {
       cancelled = true;
+      if (timer) window.clearInterval(timer);
       zxingReaderRef.current?.reset?.();
       zxingReaderRef.current = null;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
     };
   }, [showCameraScan]);
 
@@ -691,7 +813,7 @@ export default function PosClient({
           />
           <button
             type="button"
-            onClick={() => setShowCameraScan(true)}
+            onClick={() => { unlockAudio(); setShowCameraScan(true); }}
             className="flex-shrink-0 rounded-lg border border-brand px-3 py-2 text-sm font-medium text-brand hover:bg-brand/5"
             title="สแกนบาร์โค้ดด้วยกล้องมือถือ"
           >
@@ -1412,7 +1534,17 @@ export default function PosClient({
             </div>
             <div className="relative bg-black">
               <video ref={videoRef} className="aspect-square w-full object-cover" muted playsInline />
-              <div className="pointer-events-none absolute inset-6 rounded-xl border-2 border-white/70" />
+              <div className={`pointer-events-none absolute inset-6 rounded-xl border-2 transition-colors ${scanFlash ? "border-emerald-400 bg-emerald-400/20" : "border-white/70"}`} />
+              <div className="absolute right-2 top-2 flex gap-2">
+                <button type="button" onClick={toggleScanSound} className="rounded-full bg-black/50 px-2.5 py-1 text-sm text-white" title="เสียงสแกน">
+                  {scanSound ? "🔊" : "🔇"}
+                </button>
+                {torchSupported && (
+                  <button type="button" onClick={toggleTorch} className={`rounded-full px-2.5 py-1 text-sm text-white ${torchOn ? "bg-amber-500" : "bg-black/50"}`} title="ไฟฉาย">
+                    🔦
+                  </button>
+                )}
+              </div>
             </div>
             <div className="space-y-1 p-3 text-center">
               {cameraError ? (

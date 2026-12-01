@@ -96,13 +96,18 @@ export default function TiktokIncomeImport({
       if (out.length === 0) throw new Error("ไม่พบรายการคำสั่งซื้อในไฟล์");
 
       // ดึงบิล TikTok ทั้งหมดของร้านเพื่อจับคู่ด้วยเลขออเดอร์ (เก็บไว้ในชื่อลูกค้าตอนนำเข้า)
-      const { data, error } = await supabase
-        .from("sales")
+      const data: any[] = [];
+      const nos = out.map((o) => o.order_no);
+      for (let i = 0; i < nos.length; i += 150) {
+        const { data: part, error } = await supabase
+          .from("sales")
         .select("id, customer_name, channel, status, total, platform_fee_amount, platform_fee_actual")
         .eq("channel", "tiktok")
         .eq("status", "completed")
-        .in("customer_name", out.map((o) => o.order_no));
-      if (error) throw error;
+        .in("customer_name", nos.slice(i, i + 150));
+        if (error) throw error;
+        data.push(...(part ?? []));
+      }
       setDbOrders(new Map((data ?? []).map((s: any) => [String(s.customer_name).trim(), s])));
       setRows(out);
     } catch (err: any) {

@@ -94,6 +94,12 @@ interface DraftLine {
   billText?: string; // ข้อความรายการตามบิล
   guess?: boolean; // ระบบเดาสินค้าให้ — ต้องให้ผู้ใช้ยืนยัน
   mismatch?: string; // เตือนเมื่อ จำนวน × ราคา ไม่ตรงกับยอดในบิล
+  // สินค้าใหม่ที่ยังไม่มีในระบบ — สร้างให้ตอนบันทึก
+  isNew?: boolean;
+  newName?: string;
+  newSku?: string;
+  newSell?: string;
+  newUnit?: string;
 }
 
 // จับคู่ข้อความลายมือกับชื่อสินค้าแบบคร่าวๆ (bigram + ตัวเลขขนาด/เบอร์ต้องตรงกัน)
@@ -276,7 +282,7 @@ function SupplierAutocomplete({
 
 export default function PurchaseOrdersClient({
   suppliers,
-  products,
+  products: productsProp,
   orders,
   shopId,
 }: {
@@ -287,6 +293,10 @@ export default function PurchaseOrdersClient({
 }) {
   const router = useRouter();
   const supabase = createClient();
+  // สินค้าที่เพิ่งสร้างจากบิล (ก่อนที่หน้าจะรีเฟรช)
+  const [extraProducts, setExtraProducts] = useState<ProductOption[]>([]);
+  const products: ProductOption[] = [...productsProp, ...extraProducts.filter((x) => !productsProp.some((p) => p.id === x.id))];
+  const [doneMsg, setDoneMsg] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id ?? "");
   const [note, setNote] = useState("");
@@ -327,27 +337,88 @@ export default function PurchaseOrdersClient({
     setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
   }
 
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCreate(e: React.FormEvent | null, receiveNow = false) {
+    e?.preventDefault();
     setError(null);
-    const items = lines
-      .filter((l) => l.productId && Number(l.qty) > 0)
-      .map((l) => {
-        const p = products.find((x) => x.id === l.productId);
-        const f = l.useAlt && p?.alt_unit_qty ? Number(p.alt_unit_qty) : 1;
-        // รับเป็นหน่วยใหญ่: จำนวนคูณตัวคูณ, ราคาทุนต่อหน่วยหารตัวคูณ (ยอดรวมเท่าเดิม)
-        return {
-          product_id: l.productId,
-          qty: Math.round(Number(l.qty) * f * 100) / 100,
-          unit_cost: Math.round(((Number(l.unitCost) || 0) / f) * 10000) / 10000,
-        };
-      });
-    if (items.length === 0) {
+    setDoneMsg(null);
+    // รายการจากบิลที่ยังไม่ได้ระบุสินค้า — ห้ามข้ามเงียบๆ
+    const unresolved = lines.filter((l) => l.billText && !l.productId && !l.isNew && Number(l.qty) > 0);
+    if (unresolved.length) {
+      setError(`ยังมี ${unresolved.length} รายการที่ยังไม่ได้เลือกสินค้า — เลือกสินค้าที่มีในระบบ หรือกด "➕ สินค้าใหม่"`);
+      return;
+    }
+    if (receiveNow) {
+      const g = lines.filter((l) => l.guess && l.productId && Number(l.qty) > 0);
+      if (g.length) {
+        setError(`มี ${g.length} รายการที่ระบบเดาสินค้าให้ — กด "ถูกต้อง ✓" ทุกรายการก่อนรับเข้าสต๊อก`);
+        return;
+      }
+    }
+    // ตรวจสินค้าใหม่: ต้องมีชื่อ + ราคาขาย, รหัสห้ามซ้ำ
+    const skuSeen = new Set<string>();
+    for (const l of lines.filter((x) => x.isNew && Number(x.qty) > 0)) {
+      if (!(l.newName ?? "").trim()) { setError("สินค้าใหม่ต้องมีชื่อสินค้า"); return; }
+      if (!(Number(l.newSell) > 0)) { setError(`สินค้าใหม่ "${l.newName}" ต้องกำหนดราคาขาย`); return; }
+      const sku = (l.newSku ?? "").trim().toLowerCase();
+      if (sku) {
+        const dup = products.find((p) => (p.sku ?? "").toLowerCase() === sku);
+        if (dup || skuSeen.has(sku)) {
+          setError(`รหัสสินค้า "${l.newSku}" ซ้ำ${dup ? `กับ "${dup.name}"` : "ในรายการเดียวกัน"} — เปลี่ยนรหัส หรือเลือกสินค้าเดิม`);
+          return;
+        }
+        skuSeen.add(sku);
+      }
+    }
+    const nValid = lines.filter((l) => (l.productId || l.isNew) && Number(l.qty) > 0);
+    if (nValid.length === 0) {
       setError("กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ");
       return;
     }
+    if (receiveNow) {
+      const nNew = nValid.filter((l) => l.isNew).length;
+      const mm = nValid.filter((l) => l.mismatch).length;
+      if (!window.confirm(
+        `รับสินค้าเข้าสต๊อกทันที ${nValid.length} รายการ` + (nNew ? ` (สร้างสินค้าใหม่ ${nNew})` : "") +
+        (mm ? `\n⚠️ มี ${mm} รายการที่ยอดไม่ตรงกับบิล` : "") + "\n\nยืนยัน?"
+      )) return;
+    }
     setBusy(true);
     try {
+      // 1) สร้างสินค้าใหม่ก่อน
+      const resolved: DraftLine[] = lines.map((l) => ({ ...l }));
+      let createdCount = 0;
+      for (let i = 0; i < resolved.length; i++) {
+        const l = resolved[i];
+        if (!l.isNew || !(Number(l.qty) > 0)) continue;
+        const row = {
+          shop_id: shopId,
+          name: (l.newName ?? "").trim(),
+          sku: (l.newSku ?? "").trim() || null,
+          unit: (l.newUnit ?? "").trim() || "ชิ้น",
+          cost_price: Number(l.unitCost) || 0,
+          sell_price: Number(l.newSell),
+          stock_qty: 0,
+        };
+        const { data: np, error: pe } = await supabase.from("products").insert(row).select("id").single();
+        if (pe) throw new Error(`สร้างสินค้า "${row.name}" ไม่สำเร็จ: ${pe.message}` + (createdCount ? ` (สร้างแล้ว ${createdCount} รายการ ไม่ต้องสร้างซ้ำ)` : ""));
+        resolved[i] = { ...l, productId: np.id, isNew: false, guess: false };
+        createdCount++;
+        setExtraProducts((prev) => [...prev, { id: np.id, sku: row.sku, name: row.name, unit: row.unit, cost_price: row.cost_price }]);
+        setLines(resolved.map((x) => ({ ...x })));
+      }
+      // 2) สร้างใบสั่งซื้อ
+      const items = resolved
+        .filter((l) => l.productId && Number(l.qty) > 0)
+        .map((l) => {
+          const p = products.find((x) => x.id === l.productId);
+          const f = l.useAlt && p?.alt_unit_qty ? Number(p.alt_unit_qty) : 1;
+          // รับเป็นหน่วยใหญ่: จำนวนคูณตัวคูณ, ราคาทุนต่อหน่วยหารตัวคูณ (ยอดรวมเท่าเดิม)
+          return {
+            product_id: l.productId,
+            qty: Math.round(Number(l.qty) * f * 100) / 100,
+            unit_cost: Math.round(((Number(l.unitCost) || 0) / f) * 10000) / 10000,
+          };
+        });
       const { data: newPoId, error } = await supabase.rpc("create_purchase_order", {
         p_supplier_id: supplierId || null,
         p_items: items,
@@ -357,7 +428,7 @@ export default function PurchaseOrdersClient({
       });
       if (error) throw error;
       // จำการจับคู่ชื่อตามบิลกับสินค้า ไว้ใช้กับบิลถัดไปของผู้จัดจำหน่ายรายนี้
-      const aliasRows = lines
+      const aliasRows = resolved
         .filter((l) => l.billText && l.productId && !l.guess && supplierId)
         .map((l) => ({ supplier_id: supplierId, alias: l.billText!, product_id: l.productId, shop_id: shopId }));
       if (aliasRows.length) {
@@ -368,6 +439,19 @@ export default function PurchaseOrdersClient({
         const { error: linkErr } = await supabase.rpc("set_po_attachment_url", { p_po_id: newPoId, p_url: link });
         if (linkErr) throw new Error("สร้างใบสั่งซื้อแล้ว แต่บันทึกลิงก์ไม่สำเร็จ: " + linkErr.message);
       }
+      if (receiveNow && newPoId) {
+        const { error: rcvErr } = await supabase.rpc("receive_purchase_order", { p_po_id: newPoId });
+        if (rcvErr) {
+          setLines([{ productId: products[0]?.id ?? "", qty: "", unitCost: "" }]);
+          setShowCreate(false);
+          router.refresh();
+          throw new Error("สร้างใบสั่งซื้อ (แบบร่าง) แล้ว แต่รับเข้าสต๊อกไม่สำเร็จ: " + rcvErr.message + " — กดรับสินค้าจากรายการด้านล่างอีกครั้ง");
+        }
+      }
+      setDoneMsg(
+        (receiveNow ? `✅ รับเข้าสต๊อกแล้ว ${items.length} รายการ` : `บันทึกใบสั่งซื้อ (แบบร่าง) ${items.length} รายการ`) +
+          (createdCount ? ` · สร้างสินค้าใหม่ ${createdCount} รายการ` : "")
+      );
       setLines([{ productId: products[0]?.id ?? "", qty: "", unitCost: "" }]);
       setNote("");
       setAttachmentUrl("");
@@ -509,7 +593,7 @@ export default function PurchaseOrdersClient({
       const needPick = newLines.filter((l) => !l.productId).length;
       const guessed = newLines.filter((l) => l.guess).length;
       setBillMsg(
-        `อ่านได้ ${newLines.length} รายการ — ต้องเลือกสินค้าเอง ${needPick} · ระบบเดาให้ (ตรวจสอบ) ${guessed} · ตรงกับที่เคยสอนไว้ ${newLines.length - needPick - guessed}` +
+        `อ่านได้ ${newLines.length} รายการ — ไม่พบในระบบ/ต้องเลือกเอง ${needPick} · ระบบเดาให้ (ตรวจสอบ) ${guessed} · ตรงกับที่เคยสอนไว้ ${newLines.length - needPick - guessed}` +
           (freightFound > 0 ? ` · ค่าส่งในบิล ฿${freightFound.toLocaleString("th-TH")} ใส่ช่องค่าขนส่งให้แล้ว` : "") +
           (warnings.length ? ` | ⚠️ ${warnings.join(" | ")}` : "")
       );
@@ -962,6 +1046,7 @@ export default function PurchaseOrdersClient({
                     updateLine(idx, {
                       productId: id,
                       guess: false,
+                      isNew: false,
                       unitCost: l.unitCost || (p ? String(p.cost_price) : l.unitCost),
                     });
                   }}
@@ -1012,7 +1097,16 @@ export default function PurchaseOrdersClient({
                 {l.billText && (
                   <div className="w-full pl-1 text-[11px]">
                     <span className="text-gray-500">ตามบิล: {l.billText}</span>
-                    {!l.productId && <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-red-700">เลือกสินค้าให้ตรง</span>}
+                    {!l.productId && !l.isNew && (
+                      <>
+                        <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-red-700">ไม่พบในระบบ — เลือกสินค้าให้ตรง หรือ</span>
+                        <button
+                          type="button"
+                          onClick={() => updateLine(idx, { isNew: true, newName: l.newName || l.billText, newUnit: l.newUnit || "ชิ้น" })}
+                          className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800 hover:bg-amber-200"
+                        >➕ สินค้าใหม่</button>
+                      </>
+                    )}
                     {l.productId && l.guess && (
                       <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-amber-700">
                         ระบบเดา — ตรวจสอบ{" "}
@@ -1022,8 +1116,32 @@ export default function PurchaseOrdersClient({
                     {l.mismatch && <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-red-700">⚠️ {l.mismatch}</span>}
                   </div>
                 )}
+                {l.isNew && (
+                  <div className="w-full rounded-lg border border-amber-300 bg-amber-50 p-2">
+                    <p className="mb-1 text-[11px] font-semibold text-amber-800">
+                      ➕ สินค้าใหม่ — ระบบจะสร้างสินค้านี้ แล้วรับเข้าสต๊อกตามจำนวนด้านบน (ราคาทุน = ช่อง "ราคาทุน/หน่วย")
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input value={l.newName ?? ""} onChange={(e) => updateLine(idx, { newName: e.target.value })} placeholder="ชื่อสินค้า *" className="min-w-[10rem] flex-1 rounded-lg border px-2 py-1.5 text-sm" />
+                      <input value={l.newSku ?? ""} onChange={(e) => updateLine(idx, { newSku: e.target.value })} placeholder="รหัสสินค้า" className="w-32 rounded-lg border px-2 py-1.5 text-sm" />
+                      <input value={l.newUnit ?? ""} onChange={(e) => updateLine(idx, { newUnit: e.target.value })} placeholder="หน่วย" className="w-20 rounded-lg border px-2 py-1.5 text-sm" />
+                      <input type="number" min={0} step="0.01" value={l.newSell ?? ""} onChange={(e) => updateLine(idx, { newSell: e.target.value })} placeholder="ราคาขาย *" className="w-28 rounded-lg border px-2 py-1.5 text-sm" />
+                      {Number(l.unitCost) > 0 && Number(l.newSell) > 0 && (
+                        <span className="text-[11px] text-gray-500">กำไร/หน่วย ฿{(Number(l.newSell) - Number(l.unitCost)).toLocaleString("th-TH", { maximumFractionDigits: 2 })}</span>
+                      )}
+                      <button type="button" onClick={() => updateLine(idx, { isNew: false })} className="text-[11px] text-gray-500 underline">ยกเลิก</button>
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
+            {lines.some((l) => l.billText && !l.productId && !l.isNew) && (
+              <button
+                type="button"
+                onClick={() => setLines((prev) => prev.map((l) => (l.billText && !l.productId && !l.isNew ? { ...l, isNew: true, newName: l.newName || l.billText, newUnit: l.newUnit || "ชิ้น" } : l)))}
+                className="mr-3 rounded bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-200"
+              >➕ ตั้งทุกรายการที่ไม่พบในระบบเป็นสินค้าใหม่</button>
+            )}
             <button type="button" onClick={addLine} className="text-xs text-brand hover:underline">+ เพิ่มรายการ</button>
           </div>
 
@@ -1054,12 +1172,18 @@ export default function PurchaseOrdersClient({
             </div>
           </div>
 
-          <button type="submit" disabled={busy} className="rounded-lg bg-brand px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-60">
-            {busy ? "กำลังบันทึก..." : "บันทึกใบสั่งซื้อ (แบบร่าง)"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={() => handleCreate(null, true)} className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">
+              {busy ? "กำลังบันทึก..." : "✅ บันทึกและรับเข้าสต๊อกทันที"}
+            </button>
+            <button type="submit" disabled={busy} className="rounded-lg bg-brand px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-60">
+              บันทึกเป็นแบบร่าง (รับเข้าทีหลัง)
+            </button>
+          </div>
         </form>
       )}
 
+      {doneMsg && <p className="mb-3 rounded-lg bg-emerald-50 px-4 py-2 text-sm text-emerald-800">{doneMsg}</p>}
       <div className="space-y-4">
         {orders.map((po) => (
           <div key={po.id} className="rounded-2xl bg-white p-5 shadow-sm">

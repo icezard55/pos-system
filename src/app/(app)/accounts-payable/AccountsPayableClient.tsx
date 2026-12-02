@@ -785,6 +785,14 @@ export default function AccountsPayableClient({
                 {row.paymentNote && (
                   <p className="mt-1 text-xs font-medium text-green-700">หมายเหตุการจ่ายเงิน: {row.paymentNote}</p>
                 )}
+                {row.billLink && (
+                  <p className="mt-1 text-xs text-gray-500">
+                    📎 ลิงก์บิลจากใบสั่งซื้อ:{" "}
+                    <a href={row.billLink} target="_blank" rel="noreferrer" className="break-all text-brand hover:underline" title={row.billLink}>
+                      เปิดลิงก์บิล
+                    </a>
+                  </p>
+                )}
                 <p className="mt-1 text-xs text-gray-500">
                   ลิงก์หลักฐานการจ่าย (Google Drive / OneDrive){rowLinkCell(row)}
                 </p>

@@ -43,6 +43,33 @@ export default async function DashboardPage() {
       .limit(20),
   ]);
 
+  // แจ้งเตือนเจ้าหนี้ใกล้/เลยกำหนด (เฉพาะแอดมิน)
+  let apOverdue = 0, apSoon = 0;
+  if (isAdmin) {
+    const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const t0 = new Date();
+    const today = iso(t0);
+    const t7 = new Date(); t7.setDate(t7.getDate() + 7);
+    const in7 = iso(t7);
+    const [{ data: apPOs }, { data: apManual }] = await Promise.all([
+      supabase.from("purchase_orders").select("received_at, suppliers(credit_days)").eq("status", "received").neq("payment_status", "paid").limit(500),
+      supabase.from("payables").select("due_date").neq("payment_status", "paid").not("due_date", "is", null).limit(500),
+    ]);
+    const dues: string[] = [];
+    for (const po of (apPOs ?? []) as any[]) {
+      const sup = Array.isArray(po.suppliers) ? po.suppliers[0] : po.suppliers;
+      const cd = Number(sup?.credit_days ?? 0);
+      if (cd > 0 && po.received_at) {
+        const d = new Date(po.received_at);
+        d.setDate(d.getDate() + cd);
+        dues.push(iso(d));
+      }
+    }
+    for (const p of (apManual ?? []) as any[]) dues.push(String(p.due_date));
+    apOverdue = dues.filter((d) => d < today).length;
+    apSoon = dues.filter((d) => d >= today && d <= in7).length;
+  }
+
   const todayTotal = (todaySales ?? []).reduce((sum, s) => sum + Number(s.total), 0);
   const todayCount = (todaySales ?? []).length;
   const lowStockItems = (lowStock ?? []).filter((p) => Number(p.stock_qty) <= Number(p.low_stock_threshold));
@@ -58,6 +85,16 @@ export default async function DashboardPage() {
   return (
     <div>
       {isAdmin && <MfaBanner />}
+      {isAdmin && (apOverdue > 0 || apSoon > 0) && (
+        <a
+          href="/accounts-payable"
+          className={`mb-4 block rounded-2xl border px-4 py-3 text-sm font-medium ${apOverdue > 0 ? "border-red-200 bg-red-50 text-red-700" : "border-amber-200 bg-amber-50 text-amber-700"}`}
+        >
+          🔔 บิลที่ต้องจ่าย: {apOverdue > 0 && `เลยกำหนด ${apOverdue} รายการ`}
+          {apOverdue > 0 && apSoon > 0 && " · "}
+          {apSoon > 0 && `ครบภายใน 7 วัน ${apSoon} รายการ`} — กดเพื่อดูรายละเอียด
+        </a>
+      )}
       {isAdmin && summary ? (
         <DashboardClient data={summary as DashboardData} shopName={settings?.shop_name || "ร้านของคุณ"} />
       ) : (

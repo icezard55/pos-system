@@ -12,6 +12,8 @@ interface ReceivedPO {
   paid_at: string | null;
   payment_note: string | null;
   payment_link?: string | null;
+  attachment_url?: string | null;
+  purchase_order_items?: POLine[] | null;
   po_total: number | null;
   freight_cost: number;
   received_at: string;
@@ -20,6 +22,11 @@ interface ReceivedPO {
 }
 
 type SupRef = { name: string; credit_days?: number | null };
+type POLine = { id: string; qty: number; unit_cost: number; products: { name: string; unit: string } | { name: string; unit: string }[] | null };
+function prod(v: POLine["products"]): { name: string; unit: string } {
+  const p = Array.isArray(v) ? v[0] : v;
+  return p ?? { name: "-", unit: "" };
+}
 
 interface Payment {
   id: string;
@@ -66,6 +73,9 @@ interface CombinedRow {
   payments: Payment[];
   paidAt: string | null;
   link: string | null;
+  items: POLine[];
+  freight: number;
+  billLink: string | null;
 }
 
 function toLocalISODate(d: Date): string {
@@ -107,6 +117,7 @@ export default function AccountsPayableClient({
   const [linkEditId, setLinkEditId] = useState<string | null>(null);
   const [linkDraft, setLinkDraft] = useState("");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [detailKey, setDetailKey] = useState<string | null>(null);
   const [pickedCreditor, setPickedCreditor] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -155,6 +166,9 @@ export default function AccountsPayableClient({
         payments: pays,
         paidAt: po.paid_at,
         link: po.payment_link ?? null,
+        items: po.purchase_order_items ?? [],
+        freight: Number(po.freight_cost ?? 0),
+        billLink: po.attachment_url ?? null,
         ...money(amount, po.payment_status, pays),
       };
     });
@@ -177,6 +191,9 @@ export default function AccountsPayableClient({
         payments: pays,
         paidAt: p.paid_at,
         link: p.payment_link ?? null,
+        items: [],
+        freight: 0,
+        billLink: null,
         ...money(amount, p.payment_status, pays),
       };
     });
@@ -206,6 +223,15 @@ export default function AccountsPayableClient({
   const overdueTotal = overdue.reduce((s, r) => s + r.remaining, 0);
   const due7 = open.filter((r) => r.dueDate && r.dueDate <= in7Iso);
   const due7Total = due7.reduce((s, r) => s + r.remaining, 0);
+  const alerts = [...due7].sort((a, b) => ((a.dueDate ?? "") < (b.dueDate ?? "") ? -1 : 1));
+  const dayDiff = (iso: string) => Math.round((new Date(iso).getTime() - new Date(todayIso).getTime()) / 86400000);
+  function jumpTo(key: string) {
+    setTab("all");
+    setCreditorFilter("");
+    setView("debts");
+    setDetailKey(key);
+    setTimeout(() => document.getElementById("row-" + key)?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
+  }
   const paidThisMonth =
     payments
       .filter((pm) => pm.paid_date.startsWith(monthPrefix) && (!creditorFilter || byCreditor.some((r) => r.refId === pm.ref_id)))
@@ -483,6 +509,35 @@ export default function AccountsPayableClient({
         </button>
       </div>
 
+      {alerts.length > 0 && (
+        <div className={`mb-4 rounded-2xl border p-4 ${overdueCount > 0 ? "border-red-200 bg-red-50" : "border-amber-200 bg-amber-50"}`}>
+          <p className={`mb-2 text-sm font-semibold ${overdueCount > 0 ? "text-red-700" : "text-amber-700"}`}>
+            🔔 บิลที่ต้องจ่าย: เลยกำหนด {overdueCount} รายการ · ครบภายใน 7 วัน {alerts.length - overdueCount} รายการ
+          </p>
+          <ul className="divide-y divide-black/5 text-sm">
+            {alerts.slice(0, 8).map((r) => {
+              const d = r.dueDate ? dayDiff(r.dueDate) : 0;
+              return (
+                <li key={r.key} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                  <span className="text-gray-800">
+                    {r.name}
+                    {r.invoiceNo && <span className="ml-1 text-xs text-gray-500">(บิล {r.invoiceNo})</span>}
+                    <span className={`ml-2 rounded-full px-2 py-0.5 text-[11px] font-medium ${d < 0 ? "bg-red-100 text-red-700" : d === 0 ? "bg-orange-100 text-orange-700" : "bg-amber-100 text-amber-700"}`}>
+                      {d < 0 ? `เลยกำหนด ${-d} วัน` : d === 0 ? "ครบกำหนดวันนี้" : `อีก ${d} วัน`}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-3">
+                    <b>฿{baht(r.remaining)}</b>
+                    <button onClick={() => jumpTo(r.key)} className="text-xs font-medium text-brand hover:underline">ดูบิล</button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          {alerts.length > 8 && <p className="mt-1 text-xs text-gray-500">และอีก {alerts.length - 8} รายการ — ดูในรายการด้านล่าง</p>}
+        </div>
+      )}
+
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="rounded-2xl bg-white p-4 shadow-sm">
           <p className="text-xs text-gray-500">เจ้าหนี้คงค้างทั้งหมด</p>
@@ -660,7 +715,7 @@ export default function AccountsPayableClient({
 
       <div className={`space-y-3 ${view === "history" ? "hidden" : ""}`}>
         {filtered.map((row) => (
-          <div key={row.key} className="rounded-2xl bg-white p-4 shadow-sm">
+          <div key={row.key} id={"row-" + row.key} className={`rounded-2xl bg-white p-4 shadow-sm ${detailKey === row.key ? "ring-2 ring-brand" : ""}`}>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="flex items-center gap-2">
@@ -727,6 +782,11 @@ export default function AccountsPayableClient({
                   </p>
                 )}
                 <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
+                  {row.kind === "po" && (
+                    <button onClick={() => setDetailKey(detailKey === row.key ? null : row.key)} className="rounded-lg border px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                      {detailKey === row.key ? "ซ่อนรายการในบิล" : `🔍 ดูรายการในบิล (${row.items.length})`}
+                    </button>
+                  )}
                   {row.status !== "paid" && payingKey !== row.key && (
                     <button onClick={() => openPay(row)} className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700">
                       {row.paid > 0 ? "จ่ายเพิ่ม" : "บันทึกการจ่าย"}
@@ -779,6 +839,46 @@ export default function AccountsPayableClient({
                 </div>
               </div>
             </div>
+
+            {row.kind === "po" && (detailKey === row.key || payingKey === row.key) && (
+              <div className="mt-3 rounded-xl border bg-gray-50 p-3 text-xs">
+                <p className="mb-1 font-semibold text-gray-700">
+                  รายการในบิล{row.invoiceNo ? ` เลขที่ ${row.invoiceNo}` : ""} · รับสินค้า {new Date(row.date).toLocaleDateString("th-TH")}
+                  {row.dueDate && <span className="ml-2 font-normal text-gray-500">ครบกำหนด {new Date(row.dueDate).toLocaleDateString("th-TH")}</span>}
+                </p>
+                {row.items.length === 0 ? (
+                  <p className="text-gray-400">ไม่มีรายการสินค้า</p>
+                ) : (
+                  <table className="w-full">
+                    <thead className="text-left text-gray-500">
+                      <tr><th className="py-1">สินค้า</th><th className="py-1 text-right">จำนวน</th><th className="py-1 text-right">ราคา/หน่วย</th><th className="py-1 text-right">รวม</th></tr>
+                    </thead>
+                    <tbody>
+                      {row.items.map((it) => {
+                        const p = prod(it.products);
+                        return (
+                          <tr key={it.id} className="border-t">
+                            <td className="py-1">{p.name}</td>
+                            <td className="py-1 text-right">{Number(it.qty).toLocaleString("th-TH")} {p.unit}</td>
+                            <td className="py-1 text-right">฿{baht(Number(it.unit_cost))}</td>
+                            <td className="py-1 text-right font-medium">฿{baht(Number(it.qty) * Number(it.unit_cost))}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot className="border-t">
+                      {row.freight > 0 && (
+                        <tr><td colSpan={3} className="py-1 text-right text-gray-500">ค่าขนส่ง</td><td className="py-1 text-right">฿{baht(row.freight)}</td></tr>
+                      )}
+                      <tr><td colSpan={3} className="py-1 text-right font-semibold">ยอดรวมที่ต้องจ่าย</td><td className="py-1 text-right font-bold">฿{baht(row.amount)}</td></tr>
+                    </tfoot>
+                  </table>
+                )}
+                {row.billLink && (
+                  <a href={row.billLink} target="_blank" rel="noreferrer" className="mt-2 inline-block text-brand hover:underline">📎 เปิดรูป/เอกสารบิล</a>
+                )}
+              </div>
+            )}
 
             {payingKey === row.key && (
               <div className="mt-3 grid grid-cols-1 gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 sm:grid-cols-4">

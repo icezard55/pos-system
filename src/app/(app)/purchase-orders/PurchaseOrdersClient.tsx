@@ -313,6 +313,10 @@ export default function PurchaseOrdersClient({
   const [billBusy, setBillBusy] = useState(false);
   const [billMsg, setBillMsg] = useState<string | null>(null);
   const billRef = useRef<HTMLInputElement>(null);
+  // รูปบิลที่ถ่าย (ย่อแล้ว) — อัปโหลดเก็บไว้ตอนบันทึกใบสั่งซื้อ เพื่อดูที่หน้าเจ้าหนี้
+  const billBlobs = useRef<Blob[]>([]);
+  const [billCount, setBillCount] = useState(0);
+  const [saveBillImages, setSaveBillImages] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [editImporting, setEditImporting] = useState(false);
@@ -434,6 +438,25 @@ export default function PurchaseOrdersClient({
       if (aliasRows.length) {
         await supabase.from("supplier_item_alias").upsert(aliasRows, { onConflict: "shop_id,supplier_id,alias" });
       }
+      // เก็บรูปบิลไว้ให้ดูที่หน้าเจ้าหนี้ (ไม่สำเร็จไม่ถือว่าพลาด — ใบสั่งซื้อสร้างแล้ว)
+      let billSaveWarn = "";
+      if (saveBillImages && newPoId && billBlobs.current.length > 0) {
+        try {
+          const paths: string[] = [];
+          for (let k = 0; k < billBlobs.current.length; k++) {
+            const path = `${shopId}/${newPoId}/${Date.now()}-${k + 1}.jpg`;
+            const { error: upErr } = await supabase.storage.from("po-bills").upload(path, billBlobs.current[k], { contentType: "image/jpeg", upsert: false });
+            if (upErr) throw upErr;
+            paths.push(path);
+          }
+          const { error: setErr } = await supabase.rpc("set_po_bill_images", { p_po_id: newPoId, p_paths: paths });
+          if (setErr) throw setErr;
+        } catch (err: any) {
+          billSaveWarn = ` (เก็บรูปบิลไม่สำเร็จ: ${err.message ?? err})`;
+        }
+      }
+      billBlobs.current = [];
+      setBillCount(0);
       const link = normalizeUrl(attachmentUrl);
       if (link && newPoId) {
         const { error: linkErr } = await supabase.rpc("set_po_attachment_url", { p_po_id: newPoId, p_url: link });
@@ -450,7 +473,7 @@ export default function PurchaseOrdersClient({
       }
       setDoneMsg(
         (receiveNow ? `✅ รับเข้าสต๊อกแล้ว ${items.length} รายการ` : `บันทึกใบสั่งซื้อ (แบบร่าง) ${items.length} รายการ`) +
-          (createdCount ? ` · สร้างสินค้าใหม่ ${createdCount} รายการ` : "")
+          (createdCount ? ` · สร้างสินค้าใหม่ ${createdCount} รายการ` : "") + billSaveWarn
       );
       setLines([{ productId: products[0]?.id ?? "", qty: "", unitCost: "" }]);
       setNote("");
@@ -525,6 +548,13 @@ export default function PurchaseOrdersClient({
       for (let fi = 0; fi < files.length; fi++) {
         setBillMsg(`กำลังอ่านรูปที่ ${fi + 1}/${files.length}...`);
         const img = await shrinkImage(files[fi]);
+        try {
+          const bin = atob(img.base64);
+          const arr = new Uint8Array(bin.length);
+          for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+          billBlobs.current.push(new Blob([arr], { type: img.mediaType }));
+          setBillCount(billBlobs.current.length);
+        } catch {}
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 65000);
         let res: Response;
@@ -1029,6 +1059,13 @@ export default function PurchaseOrdersClient({
             </span>
           </div>
           {billMsg && <p className="text-xs text-blue-700">{billMsg}</p>}
+          {billCount > 0 && (
+            <label className="flex items-center gap-2 text-xs text-gray-600">
+              <input type="checkbox" checked={saveBillImages} onChange={(e) => setSaveBillImages(e.target.checked)} />
+              เก็บรูปบิลที่ถ่าย ({billCount} รูป) ไว้ดูที่หน้าเจ้าหนี้การค้า
+              <button type="button" onClick={() => { billBlobs.current = []; setBillCount(0); }} className="text-gray-400 underline">ล้างรูป</button>
+            </label>
+          )}
           <p className="text-xs text-gray-400">
             รองรับไฟล์รายการสินค้าที่มีคอลัมน์ รหัสสินค้า/ชื่อสินค้า, ราคาทุน และคอลัมน์จำนวน (เช่น "จำนวน", "จำนวนรับของ", "จำนวนสั่งซื้อ") — ไม่ต้องใช้เทมเพลตด้านบนก็ได้ ถ้าไฟล์มีคอลัมน์เหล่านี้อยู่แล้ว
           </p>

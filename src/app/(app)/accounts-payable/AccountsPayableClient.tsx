@@ -13,6 +13,7 @@ interface ReceivedPO {
   payment_note: string | null;
   payment_link?: string | null;
   attachment_url?: string | null;
+  bill_images?: string[] | null;
   purchase_order_items?: POLine[] | null;
   po_total: number | null;
   freight_cost: number;
@@ -76,6 +77,7 @@ interface CombinedRow {
   items: POLine[];
   freight: number;
   billLink: string | null;
+  billImages: string[];
 }
 
 function toLocalISODate(d: Date): string {
@@ -118,6 +120,17 @@ export default function AccountsPayableClient({
   const [linkDraft, setLinkDraft] = useState("");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [detailKey, setDetailKey] = useState<string | null>(null);
+  const [billUrls, setBillUrls] = useState<Record<string, string[]>>({});
+  const [showBillImg, setShowBillImg] = useState<Record<string, boolean>>({});
+  async function toggleBillImages(row: CombinedRow) {
+    const open = !showBillImg[row.key];
+    setShowBillImg((m) => ({ ...m, [row.key]: open }));
+    if (open && !billUrls[row.key]) {
+      const { data, error: e } = await supabase.storage.from("po-bills").createSignedUrls(row.billImages, 3600);
+      if (e) { setError("โหลดรูปบิลไม่สำเร็จ: " + e.message); return; }
+      setBillUrls((m) => ({ ...m, [row.key]: (data ?? []).map((d) => d.signedUrl).filter(Boolean) as string[] }));
+    }
+  }
   const [pickedCreditor, setPickedCreditor] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +182,7 @@ export default function AccountsPayableClient({
         items: po.purchase_order_items ?? [],
         freight: Number(po.freight_cost ?? 0),
         billLink: po.attachment_url ?? null,
+        billImages: po.bill_images ?? [],
         ...money(amount, po.payment_status, pays),
       };
     });
@@ -194,6 +208,7 @@ export default function AccountsPayableClient({
         items: [],
         freight: 0,
         billLink: null,
+        billImages: [],
         ...money(amount, p.payment_status, pays),
       };
     });
@@ -873,6 +888,24 @@ export default function AccountsPayableClient({
                       <tr><td colSpan={3} className="py-1 text-right font-semibold">ยอดรวมที่ต้องจ่าย</td><td className="py-1 text-right font-bold">฿{baht(row.amount)}</td></tr>
                     </tfoot>
                   </table>
+                )}
+                {row.billImages.length > 0 && (
+                  <div className="mt-2">
+                    <button onClick={() => toggleBillImages(row)} className="rounded-lg border bg-white px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-100">
+                      {showBillImg[row.key] ? "ซ่อนรูปบิล" : `🖼️ แสดงรูปบิลที่ถ่าย (${row.billImages.length})`}
+                    </button>
+                    {showBillImg[row.key] && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {(billUrls[row.key] ?? []).length === 0 && <span className="text-gray-400">กำลังโหลด...</span>}
+                        {(billUrls[row.key] ?? []).map((u, i) => (
+                          <a key={i} href={u} target="_blank" rel="noreferrer" title="กดเพื่อดูรูปเต็ม">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={u} alt={`บิล ${i + 1}`} className="h-40 w-auto rounded-lg border object-contain" />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
                 {row.billLink && (
                   <a href={row.billLink} target="_blank" rel="noreferrer" className="mt-2 inline-block text-brand hover:underline">📎 เปิดรูป/เอกสารบิล</a>

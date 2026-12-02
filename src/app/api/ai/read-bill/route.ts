@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({
-          model: "claude-sonnet-5",
+          model: process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5",
           max_tokens: 4096,
           system: SYSTEM_PROMPT,
           messages: [

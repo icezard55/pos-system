@@ -1,4 +1,5 @@
 "use client";
+import { PRICE_MONTHLY, PRICE_YEARLY } from "@/lib/pricing";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
@@ -43,9 +44,10 @@ export default function SuperAdminClient({ initialShops }: { initialShops: ShopR
     setShops((data as ShopRow[]) ?? []);
   }
 
-  async function handleExtend(shopId: string) {
-    const m = Number(months[shopId] || "1") || 1;
-    if (!confirm(`ยืนยันว่าได้รับเงินแล้ว และต่ออายุร้านนี้อีก ${m} เดือน?`)) return;
+  async function handleExtend(shopId: string, override?: number) {
+    const m = override ?? (Number(months[shopId] || "1") || 1);
+    const price = m === 12 ? ` (แพ็กเกจรายปี ฿${PRICE_YEARLY})` : m === 1 ? ` (รายเดือน ฿${PRICE_MONTHLY})` : "";
+    if (!confirm(`ยืนยันว่าได้รับเงินแล้ว และต่ออายุร้านนี้อีก ${m} เดือน${price}?`)) return;
     setBusyId(shopId);
     setMsg(null);
     try {
@@ -110,6 +112,22 @@ export default function SuperAdminClient({ initialShops }: { initialShops: ShopR
                           className="w-14 rounded border border-gray-300 px-2 py-1 text-xs"
                         />
                         <span className="text-xs text-gray-400">เดือน</span>
+                        <button
+                          onClick={() => handleExtend(s.id, 1)}
+                          disabled={busyId === s.id}
+                          className="rounded-lg border border-brand px-2 py-1.5 text-xs font-medium text-brand disabled:opacity-50"
+                          title="ต่ออายุ 1 เดือน"
+                        >
+                          1 เดือน ฿{PRICE_MONTHLY}
+                        </button>
+                        <button
+                          onClick={() => handleExtend(s.id, 12)}
+                          disabled={busyId === s.id}
+                          className="rounded-lg border border-emerald-600 px-2 py-1.5 text-xs font-medium text-emerald-700 disabled:opacity-50"
+                          title="ต่ออายุ 1 ปี"
+                        >
+                          1 ปี ฿{PRICE_YEARLY}
+                        </button>
                         <button
                           onClick={() => handleExtend(s.id)}
                           disabled={busyId === s.id}

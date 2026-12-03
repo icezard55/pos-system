@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import PlanPricing from "@/components/PlanPricing";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +34,8 @@ export default async function AccountSuspendedPage() {
             ? `ช่วงทดลองใช้ฟรีของร้าน "${access?.shop_name ?? ""}" สิ้นสุดเมื่อวันที่ ${trialEnded} แล้ว`
             : "บัญชีของร้านนี้ยังไม่ได้ชำระค่าบริการ หรือหมดอายุการใช้งาน"}
         </p>
-        <p className="mb-6 text-sm text-gray-600">กรุณาติดต่อผู้ดูแลระบบเพื่อชำระเงินและเปิดใช้งานต่อ</p>
+        <p className="mb-2 text-sm text-gray-600">ต่ออายุเพื่อใช้งานต่อ ข้อมูลของร้านยังอยู่ครบ</p>
+        <div className="mb-6"><PlanPricing compact /></div>
         <a
           href="/login"
           className="inline-block rounded-lg bg-gray-800 px-4 py-2 text-sm text-white hover:bg-gray-900"

@@ -27,7 +27,44 @@ const COL = {
   gross: "รายได้ทั้งหมด",
   fee: "ค่าธรรมเนียมทั้งหมด",
   refund: "ยอดรวมเงินคืนหลังหักส่วนลดจากผู้ขาย",
+  paidAt: "เวลาที่ชำระคำสั่งซื้อ",
+  shipping: "ยอดรวมค่าจัดส่งที่ร้านค้าจ่ายจริง",
+  affiliate: "ค่าคอมมิชชั่นแอฟฟิลิเอต",
 };
+
+interface DailyFee {
+  paid_on: string;
+  service_fee: number;
+  shipping_net: number;
+  affiliate_fee: number;
+  order_count: number;
+}
+
+// สรุปค่าธรรมเนียมรายวัน (ตามวันที่ชำระเงิน) ไว้เทียบกับใบกำกับภาษีของ TikTok
+// ค่าบริการแพลตฟอร์ม = ค่าธรรมเนียมทั้งหมด − ค่าจัดส่งสุทธิ − ค่าคอมมิชชั่นแอฟฟิลิเอต (ใบกำกับไม่รวมสองอย่างหลัง)
+function buildDaily(raw: Record<string, any>[]): DailyFee[] {
+  const m = new Map<string, DailyFee>();
+  for (const r of raw) {
+    const dm = String(r[COL.paidAt] ?? "").match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
+    if (!dm) continue;
+    const day = `${dm[1]}-${dm[2].padStart(2, "0")}-${dm[3].padStart(2, "0")}`;
+    const total = num(r[COL.fee]);
+    const ship = num(r[COL.shipping]);
+    const aff = num(r[COL.affiliate]);
+    const cur = m.get(day) ?? { paid_on: day, service_fee: 0, shipping_net: 0, affiliate_fee: 0, order_count: 0 };
+    cur.service_fee += -(total - ship - aff);
+    cur.shipping_net += -ship;
+    cur.affiliate_fee += -aff;
+    cur.order_count += 1;
+    m.set(day, cur);
+  }
+  return [...m.values()].map((d) => ({
+    ...d,
+    service_fee: Math.round(d.service_fee * 100) / 100,
+    shipping_net: Math.round(d.shipping_net * 100) / 100,
+    affiliate_fee: Math.round(d.affiliate_fee * 100) / 100,
+  }));
+}
 
 // ไฟล์ที่ TikTok ส่งออกมีค่า dimension ผิด (เช่น A1:X2) ทำให้ XLSX อ่านได้แค่ 1-2 แถว — คำนวณช่วงข้อมูลจริงจากเซลล์ที่มีอยู่
 function fixRef(ws: XLSX.WorkSheet) {
@@ -64,6 +101,7 @@ export default function TiktokIncomeImport({
   const [markReceived, setMarkReceived] = useState(true);
   const [done, setDone] = useState<string | null>(null);
   const [dbOrders, setDbOrders] = useState<Map<string, SaleLite> | null>(null);
+  const [daily, setDaily] = useState<DailyFee[]>([]);
 
   async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -79,6 +117,7 @@ export default function TiktokIncomeImport({
       if (raw.length === 0 || !(COL.order in raw[0]) || !(COL.net in raw[0])) {
         throw new Error('ไม่ใช่ไฟล์รายได้ของ TikTok Shop (ไม่พบคอลัมน์ "หมายเลขคำสั่งซื้อ" / "ยอดการชำระเงินทั้งหมด") — ต้องเป็นไฟล์ที่ส่งออกจากเมนู การเงิน → รายได้');
       }
+      setDaily(buildDaily(raw));
       const out: IncomeRow[] = [];
       const seen = new Set<string>();
       for (const r of raw) {
@@ -128,14 +167,25 @@ export default function TiktokIncomeImport({
     setBusy(true);
     setMsg(null);
     try {
-      const payload = matched.map((r) => ({ order_no: r.order_no, fee: r.fee, net: r.net }));
-      const { data, error } = await supabase.rpc("apply_platform_settlement", { p_rows: payload, p_mark_received: markReceived });
-      if (error) throw error;
-      setDone(
-        `บันทึกค่าธรรมเนียมจริง ${data.updated} บิล` +
+      // เก็บสรุปค่าธรรมเนียมรายวัน (ไว้เทียบกับใบกำกับภาษี TikTok)
+      let dailyNote = "";
+      if (daily.length > 0) {
+        const { error: dErr } = await supabase
+          .from("platform_fee_daily")
+          .upsert(daily.map((d) => ({ ...d, platform: "tiktok", updated_at: new Date().toISOString() })), { onConflict: "shop_id,platform,paid_on" });
+        dailyNote = dErr ? ` · เก็บยอดรายวันไม่สำเร็จ (${dErr.message})` : ` · เก็บยอดค่าธรรมเนียมรายวัน ${daily.length} วันไว้เทียบใบกำกับ`;
+      }
+      let head = "ไม่มีบิลที่จับคู่ได้";
+      if (matched.length > 0) {
+        const payload = matched.map((r) => ({ order_no: r.order_no, fee: r.fee, net: r.net }));
+        const { data, error } = await supabase.rpc("apply_platform_settlement", { p_rows: payload, p_mark_received: markReceived });
+        if (error) throw error;
+        head =
+          `บันทึกค่าธรรมเนียมจริง ${data.updated} บิล` +
           (markReceived ? ` · ทำเครื่องหมายรับเงินแล้ว ${data.received} บิล` : "") +
-          (data.not_found?.length ? ` · หาบิลไม่เจอ ${data.not_found.length}` : "")
-      );
+          (data.not_found?.length ? ` · หาบิลไม่เจอ ${data.not_found.length}` : "");
+      }
+      setDone(head + dailyNote);
     } catch (err: any) {
       setMsg(err.message ?? String(err));
     } finally {
@@ -243,8 +293,8 @@ export default function TiktokIncomeImport({
             </label>
             <div className="flex gap-2">
               <button onClick={() => setRows(null)} className="rounded-lg border px-4 py-2 text-sm">เลือกไฟล์ใหม่</button>
-              <button onClick={apply} disabled={busy || matched.length === 0} className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50">
-                {busy ? "กำลังบันทึก..." : `บันทึก (${matched.length} บิล)`}
+              <button onClick={apply} disabled={busy || (matched.length === 0 && daily.length === 0)} className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50">
+                {busy ? "กำลังบันทึก..." : matched.length === 0 ? "เก็บยอดรายวันไว้เทียบใบกำกับ" : `บันทึก (${matched.length} บิล)`}
               </button>
             </div>
           </div>

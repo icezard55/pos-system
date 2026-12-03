@@ -18,10 +18,19 @@ export default async function PlatformInvoicesPage() {
     .limit(500);
   const { data: daily } = await supabase
     .from("platform_fee_daily")
-    .select("paid_on, service_fee, shipping_net, order_count")
+    .select("paid_on, service_fee, shipping_net, affiliate_fee, order_count")
     .eq("platform", "tiktok")
     .order("paid_on", { ascending: false })
     .limit(3000);
 
-  return <PlatformInvoicesClient docs={(docs as any) ?? []} daily={(daily as any) ?? []} shopId={profile?.shop_id ?? ""} />;
+  const { data: booked } = await supabase.rpc("platform_fee_booked_daily", { p_platform: "tiktok" });
+
+  return (
+    <PlatformInvoicesClient
+      docs={(docs as any) ?? []}
+      daily={(daily as any) ?? []}
+      booked={(booked as any) ?? []}
+      shopId={profile?.shop_id ?? ""}
+    />
+  );
 }

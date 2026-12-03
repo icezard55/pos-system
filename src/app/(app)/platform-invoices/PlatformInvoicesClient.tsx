@@ -21,7 +21,13 @@ interface Daily {
   paid_on: string;
   service_fee: number;
   shipping_net: number;
+  affiliate_fee: number;
   order_count: number;
+}
+interface Booked {
+  paid_on: string;
+  fee: number;
+  orders: number;
 }
 
 const baht = (n: number) => n.toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -38,7 +44,7 @@ function daysBetween(a: string, b: string): string[] {
   return out;
 }
 
-export default function PlatformInvoicesClient({ docs, daily, shopId }: { docs: Doc[]; daily: Daily[]; shopId: string }) {
+export default function PlatformInvoicesClient({ docs, daily, booked, shopId }: { docs: Doc[]; daily: Daily[]; booked: Booked[]; shopId: string }) {
   const supabase = createClient();
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -47,6 +53,7 @@ export default function PlatformInvoicesClient({ docs, daily, shopId }: { docs: 
   const [err, setErr] = useState<string | null>(null);
 
   const dailyMap = useMemo(() => new Map(daily.map((d) => [d.paid_on, d])), [daily]);
+  const bookedMap = useMemo(() => new Map(booked.map((b) => [b.paid_on, b])), [booked]);
   const invoices = docs.filter((d) => d.doc_type === "invoice");
   const creditNotes = docs.filter((d) => d.doc_type === "credit_note");
   const logistics = docs.filter((d) => d.doc_type === "logistics");
@@ -60,9 +67,13 @@ export default function PlatformInvoicesClient({ docs, daily, shopId }: { docs: 
         const have = days.filter((d) => dailyMap.has(d));
         const sys = have.reduce((s, d) => s + Number(dailyMap.get(d)!.service_fee), 0);
         const orders = have.reduce((s, d) => s + Number(dailyMap.get(d)!.order_count), 0);
-        return { inv, cns, cnTotal, net: Number(inv.total) - cnTotal, days: days.length, covered: have.length, sys, orders };
+        const ship = have.reduce((s, d) => s + Number(dailyMap.get(d)!.shipping_net), 0);
+        const aff = have.reduce((s, d) => s + Number(dailyMap.get(d)!.affiliate_fee ?? 0), 0);
+        const bookedSum = days.reduce((s, d) => s + Number(bookedMap.get(d)?.fee ?? 0), 0);
+        const bookedOrders = days.reduce((s, d) => s + Number(bookedMap.get(d)?.orders ?? 0), 0);
+        return { inv, cns, cnTotal, net: Number(inv.total) - cnTotal, days: days.length, covered: have.length, sys, orders, ship, aff, bookedSum, bookedOrders };
       }),
-    [invoices, creditNotes, dailyMap]
+    [invoices, creditNotes, dailyMap, bookedMap]
   );
   const orphanCN = creditNotes.filter((c) => !invoices.some((i) => i.doc_no === c.original_doc_no));
 
@@ -158,7 +169,7 @@ export default function PlatformInvoicesClient({ docs, daily, shopId }: { docs: 
         <p className="mb-3 text-xs text-gray-500">
           "ในไฟล์รายได้" = ค่าธรรมเนียมที่ TikTok หักตามวันที่ชำระเงินในช่วงนั้น ไม่รวมค่าส่งและค่าคอมมิชชั่นแอฟฟิลิเอต (ซึ่งไม่อยู่ในใบกำกับ) — ต้องอัปโหลดไฟล์รายได้ของช่วงนั้นไว้ก่อนที่หน้า "ประวัติการขาย"
         </p>
-        <table className="w-full min-w-[720px] text-sm">
+        <table className="w-full min-w-[900px] text-sm">
           <thead className="text-left text-xs text-gray-500">
             <tr>
               <th className="py-2">ช่วงวันที่ / เลขที่ใบกำกับ</th>
@@ -167,11 +178,12 @@ export default function PlatformInvoicesClient({ docs, daily, shopId }: { docs: 
               <th className="py-2 text-right">สุทธิ</th>
               <th className="py-2 text-right">ในไฟล์รายได้</th>
               <th className="py-2 text-right">ผลต่าง (สุทธิ − ไฟล์)</th>
+              <th className="py-2 text-right">ที่ระบบบันทึกในบิลขาย</th>
               <th className="py-2"></th>
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ inv, cnTotal, net, days, covered, sys, orders }) => {
+            {rows.map(({ inv, cnTotal, net, days, covered, sys, orders, ship, aff, bookedSum, bookedOrders }) => {
               const none = covered === 0;
               const diff = net - sys;
               const ok = !none && covered === days && Math.abs(diff) <= 1;
@@ -200,11 +212,29 @@ export default function PlatformInvoicesClient({ docs, daily, shopId }: { docs: 
                       </>
                     )}
                   </td>
+                  <td className="py-2 text-right text-xs">
+                    {none ? (
+                      <span className="text-gray-400">-</span>
+                    ) : bookedOrders === 0 ? (
+                      <span className="text-gray-400">ยังไม่มีวันที่ชำระในบิล<br />(อัปโหลดไฟล์รายได้ซ้ำ)</span>
+                    ) : (
+                      <>
+                        <b className="text-sm">฿{baht(bookedSum)}</b>
+                        <p className="text-gray-400">{bookedOrders}/{orders} ออเดอร์มีบิลในระบบ</p>
+                        <p className="text-gray-400">
+                          ไฟล์ทั้งหมด ฿{baht(sys + ship + aff)} (ค่าบริการ + ส่ง ฿{baht(ship)} + แอฟฟิลิเอต ฿{baht(aff)})
+                        </p>
+                        {sys + ship + aff - bookedSum > 1 && (
+                          <p className="text-amber-600">ยังไม่อยู่ในบิลขาย ฿{baht(sys + ship + aff - bookedSum)}</p>
+                        )}
+                      </>
+                    )}
+                  </td>
                   <td className="py-2 text-right"><DocActions d={inv} /></td>
                 </tr>
               );
             })}
-            {rows.length === 0 && <tr><td colSpan={7} className="py-8 text-center text-gray-400">ยังไม่มีใบกำกับภาษี — อัปโหลดไฟล์ PDF ด้านบน</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-gray-400">ยังไม่มีใบกำกับภาษี — อัปโหลดไฟล์ PDF ด้านบน</td></tr>}
           </tbody>
         </table>
         <p className="mt-3 text-[11px] text-gray-400">

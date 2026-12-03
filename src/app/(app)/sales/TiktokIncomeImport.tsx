@@ -9,6 +9,12 @@ interface IncomeRow {
   net: number; // ยอดที่ TikTok โอนให้ร้านจริง
   gross: number;
   refunded: boolean;
+  paid_on: string | null; // วันที่ TikTok ชำระเงินออเดอร์นี้ (YYYY-MM-DD)
+}
+
+function parseDay(v: any): string | null {
+  const dm = String(v ?? "").match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
+  return dm ? `${dm[1]}-${dm[2].padStart(2, "0")}-${dm[3].padStart(2, "0")}` : null;
 }
 
 interface SaleLite {
@@ -45,9 +51,8 @@ interface DailyFee {
 function buildDaily(raw: Record<string, any>[]): DailyFee[] {
   const m = new Map<string, DailyFee>();
   for (const r of raw) {
-    const dm = String(r[COL.paidAt] ?? "").match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
-    if (!dm) continue;
-    const day = `${dm[1]}-${dm[2].padStart(2, "0")}-${dm[3].padStart(2, "0")}`;
+    const day = parseDay(r[COL.paidAt]);
+    if (!day) continue;
     const total = num(r[COL.fee]);
     const ship = num(r[COL.shipping]);
     const aff = num(r[COL.affiliate]);
@@ -102,6 +107,8 @@ export default function TiktokIncomeImport({
   const [done, setDone] = useState<string | null>(null);
   const [dbOrders, setDbOrders] = useState<Map<string, SaleLite> | null>(null);
   const [daily, setDaily] = useState<DailyFee[]>([]);
+  const [srcFile, setSrcFile] = useState<File | null>(null);
+  const [keepFile, setKeepFile] = useState(true);
 
   async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -109,6 +116,7 @@ export default function TiktokIncomeImport({
     setBusy(true);
     setMsg(null);
     setRows(null);
+    setSrcFile(file);
     try {
       const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
       const sheetName = wb.SheetNames.find((n) => n.includes("รายละเอียดคำสั่งซื้อ") || /order details/i.test(n)) ?? wb.SheetNames[0];
@@ -130,6 +138,7 @@ export default function TiktokIncomeImport({
           gross: num(r[COL.gross]),
           fee: Math.abs(num(r[COL.fee])),
           refunded: num(r[COL.refund]) !== 0,
+          paid_on: parseDay(r[COL.paidAt]),
         });
       }
       if (out.length === 0) throw new Error("ไม่พบรายการคำสั่งซื้อในไฟล์");
@@ -174,10 +183,31 @@ export default function TiktokIncomeImport({
           .from("platform_fee_daily")
           .upsert(daily.map((d) => ({ ...d, platform: "tiktok", updated_at: new Date().toISOString() })), { onConflict: "shop_id,platform,paid_on" });
         dailyNote = dErr ? ` · เก็บยอดรายวันไม่สำเร็จ (${dErr.message})` : ` · เก็บยอดค่าธรรมเนียมรายวัน ${daily.length} วันไว้เทียบใบกำกับ`;
+        // เก็บไฟล์รายได้ต้นฉบับเป็นหลักฐานภาษี
+        if (keepFile && srcFile && !dErr) {
+          try {
+            const { data: u } = await supabase.auth.getUser();
+            const { data: prof } = await supabase.from("profiles").select("shop_id").eq("id", u.user!.id).single();
+            const ext = (srcFile.name.split(".").pop() ?? "xlsx").toLowerCase().replace(/[^a-z0-9]/g, "") || "xlsx";
+            const path = `${prof!.shop_id}/income/tiktok/${Date.now()}.${ext}`;
+            const ct = ext === "xls" ? "application/vnd.ms-excel" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            const { error: upErr } = await supabase.storage.from("tax-evidence").upload(path, srcFile, { contentType: ct, upsert: false });
+            if (upErr) throw upErr;
+            const days = daily.map((d) => d.paid_on).sort();
+            const { error: insErr } = await supabase.from("platform_income_files").insert({
+              platform: "tiktok", period_start: days[0], period_end: days[days.length - 1],
+              file_name: srcFile.name, file_path: path, size_bytes: srcFile.size,
+            });
+            if (insErr) throw insErr;
+            dailyNote += " · เก็บไฟล์รายได้เป็นหลักฐานแล้ว";
+          } catch (fe: any) {
+            dailyNote += ` · เก็บไฟล์ต้นฉบับไม่สำเร็จ (${fe.message ?? fe})`;
+          }
+        }
       }
       let head = "ไม่มีบิลที่จับคู่ได้";
       if (matched.length > 0) {
-        const payload = matched.map((r) => ({ order_no: r.order_no, fee: r.fee, net: r.net }));
+        const payload = matched.map((r) => ({ order_no: r.order_no, fee: r.fee, net: r.net, paid_on: r.paid_on }));
         const { data, error } = await supabase.rpc("apply_platform_settlement", { p_rows: payload, p_mark_received: markReceived });
         if (error) throw error;
         head =
@@ -287,10 +317,16 @@ export default function TiktokIncomeImport({
 
         {rows && !done && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t p-4">
-            <label className="flex items-center gap-1.5 text-xs text-gray-600">
-              <input type="checkbox" checked={markReceived} onChange={(e) => setMarkReceived(e.target.checked)} />
-              ทำเครื่องหมาย "รับเงินแล้ว" ให้บิลที่ TikTok โอนแล้ว
-            </label>
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 text-xs text-gray-600">
+                <input type="checkbox" checked={markReceived} onChange={(e) => setMarkReceived(e.target.checked)} />
+                ทำเครื่องหมาย "รับเงินแล้ว" ให้บิลที่ TikTok โอนแล้ว
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-gray-600">
+                <input type="checkbox" checked={keepFile} onChange={(e) => setKeepFile(e.target.checked)} />
+                เก็บไฟล์รายได้นี้เป็นหลักฐานภาษี (ดาวน์โหลดได้ที่หน้าแฟ้มหลักฐานภาษี)
+              </label>
+            </div>
             <div className="flex gap-2">
               <button onClick={() => setRows(null)} className="rounded-lg border px-4 py-2 text-sm">เลือกไฟล์ใหม่</button>
               <button onClick={apply} disabled={busy || (matched.length === 0 && daily.length === 0)} className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50">

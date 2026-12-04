@@ -83,47 +83,50 @@ export default function NavClient({
   return (
     <>
       {/* เมนูด้านข้าง - จอคอมพิวเตอร์/แท็บเล็ตแนวนอน */}
-      <aside className="no-print hidden bg-gray-900 text-white lg:flex lg:w-64 lg:shrink-0 lg:flex-col">
-        <div className="border-b border-gray-700 p-5">
-          <p className="text-sm font-semibold">ระบบขาย &amp; สต๊อกสินค้า</p>
-          <p className="mt-1 truncate text-xs text-gray-400">{fullName || email}</p>
-          <span className="mt-1 inline-block rounded bg-brand px-2 py-0.5 text-[10px] uppercase">
+      <aside className="no-print hidden border-r border-gray-200 bg-white text-gray-700 lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col">
+        <div className="px-5 pb-4 pt-6">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-8 w-8 place-items-center rounded-lg bg-brand text-sm font-semibold text-white">P</span>
+            <p className="text-sm font-semibold text-gray-900">ระบบขาย &amp; สต๊อก</p>
+          </div>
+          <p className="mt-4 truncate text-xs text-gray-500">{fullName || email}</p>
+          <span className="mt-1.5 inline-block rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-medium text-brand">
             {role === "admin" ? "ผู้ดูแลระบบ" : "พนักงานขาย"}
           </span>
         </div>
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
           {filteredLinks.map((l) => (
             <Link
               key={l.href}
               href={l.href}
-              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                pathname === l.href ? "bg-brand text-white" : "text-gray-300 hover:bg-gray-800"
+              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${
+                pathname === l.href ? "bg-brand-soft font-medium text-brand" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
               }`}
             >
-              <span>{l.icon}</span>
+              <span className="w-5 text-center text-base leading-none opacity-80">{l.icon}</span>
               {l.label}
               {badge(l.href)}
             </Link>
           ))}
           {isPlatformOwner && (
             <>
-              <div className="my-2 border-t border-gray-700" />
+              <div className="my-2 border-t border-gray-200" />
               <Link
                 href={ownerLink.href}
-                className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                  pathname === ownerLink.href ? "bg-brand text-white" : "text-gray-300 hover:bg-gray-800"
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${
+                  pathname === ownerLink.href ? "bg-brand-soft font-medium text-brand" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
                 }`}
               >
-                <span>{ownerLink.icon}</span>
+                <span className="w-5 text-center text-base leading-none opacity-80">{ownerLink.icon}</span>
                 {ownerLink.label}
               </Link>
             </>
           )}
         </nav>
-        <div className="border-t border-gray-700 p-3">
+        <div className="border-t border-gray-200 p-3">
           <button
             onClick={handleSignOut}
-            className="w-full rounded-lg px-3 py-2 text-left text-sm text-gray-300 hover:bg-gray-800"
+            className="w-full rounded-lg px-3 py-2 text-left text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-900"
           >
             🚪 ออกจากระบบ
           </button>
@@ -131,14 +134,14 @@ export default function NavClient({
       </aside>
 
       {/* แท็บด้านล่าง - จอมือถือ */}
-      <nav className="no-print fixed inset-x-0 bottom-0 z-40 flex border-t border-gray-800 bg-gray-900 pb-[env(safe-area-inset-bottom)] lg:hidden">
+      <nav className="no-print fixed inset-x-0 bottom-0 z-40 flex border-t border-gray-200 bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)] lg:hidden">
         {primaryLinks.map((l) => (
           <Link
             key={l.href}
             href={l.href}
             onClick={() => setMenuOpen(false)}
             className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] ${
-              pathname === l.href ? "text-brand" : "text-gray-400"
+              pathname === l.href ? "font-medium text-brand" : "text-gray-500"
             }`}
           >
             <span className="text-lg leading-none">{l.icon}</span>
@@ -149,7 +152,7 @@ export default function NavClient({
           type="button"
           onClick={() => setMenuOpen(true)}
           className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] ${
-            menuOpen ? "text-brand" : "text-gray-400"
+            menuOpen ? "font-medium text-brand" : "text-gray-500"
           }`}
         >
           <span className="relative text-lg leading-none">
@@ -163,24 +166,24 @@ export default function NavClient({
       {/* เมนูแบบเต็ม - เปิดจากปุ่ม "เมนู" บนมือถือ */}
       {menuOpen && (
         <div
-          className="no-print fixed inset-0 z-50 flex flex-col justify-end bg-black/60 lg:hidden"
+          className="no-print fixed inset-0 z-50 flex flex-col justify-end bg-black/30 backdrop-blur-sm lg:hidden"
           onClick={() => setMenuOpen(false)}
         >
           <div
-            className="max-h-[85vh] overflow-y-auto rounded-t-2xl bg-gray-900 text-white"
+            className="max-h-[85vh] overflow-y-auto rounded-t-2xl bg-white text-gray-700"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-gray-700 p-4">
+            <div className="flex items-center justify-between border-b border-gray-200 p-4">
               <div>
-                <p className="text-sm font-semibold">{fullName || email}</p>
-                <span className="mt-1 inline-block rounded bg-brand px-2 py-0.5 text-[10px] uppercase">
+                <p className="text-sm font-semibold text-gray-900">{fullName || email}</p>
+                <span className="mt-1 inline-block rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-medium text-brand">
                   {role === "admin" ? "ผู้ดูแลระบบ" : "พนักงานขาย"}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setMenuOpen(false)}
-                className="rounded-lg p-2 text-gray-400 hover:bg-gray-800"
+                className="rounded-lg p-2 text-gray-400 hover:bg-gray-100"
                 aria-label="ปิดเมนู"
               >
                 ✕
@@ -192,35 +195,35 @@ export default function NavClient({
                   key={l.href}
                   href={l.href}
                   onClick={() => setMenuOpen(false)}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                    pathname === l.href ? "bg-brand text-white" : "text-gray-300 hover:bg-gray-800"
+                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${
+                    pathname === l.href ? "bg-brand-soft font-medium text-brand" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
                   }`}
                 >
-                  <span>{l.icon}</span>
+                  <span className="w-5 text-center text-base leading-none opacity-80">{l.icon}</span>
                   {l.label}
                   {badge(l.href)}
                 </Link>
               ))}
               {isPlatformOwner && (
                 <>
-                  <div className="my-2 border-t border-gray-700" />
+                  <div className="my-2 border-t border-gray-200" />
                   <Link
                     href={ownerLink.href}
                     onClick={() => setMenuOpen(false)}
-                    className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                      pathname === ownerLink.href ? "bg-brand text-white" : "text-gray-300 hover:bg-gray-800"
+                    className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${
+                      pathname === ownerLink.href ? "bg-brand-soft font-medium text-brand" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
                     }`}
                   >
-                    <span>{ownerLink.icon}</span>
+                    <span className="w-5 text-center text-base leading-none opacity-80">{ownerLink.icon}</span>
                     {ownerLink.label}
                   </Link>
                 </>
               )}
             </nav>
-            <div className="border-t border-gray-700 p-3">
+            <div className="border-t border-gray-200 p-3">
               <button
                 onClick={handleSignOut}
-                className="w-full rounded-lg px-3 py-2 text-left text-sm text-gray-300 hover:bg-gray-800"
+                className="w-full rounded-lg px-3 py-2 text-left text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-900"
               >
                 🚪 ออกจากระบบ
               </button>

@@ -1,5 +1,13 @@
 import type { Metadata } from "next";
+import { IBM_Plex_Sans_Thai } from "next/font/google";
 import "./globals.css";
+
+const thaiFont = IBM_Plex_Sans_Thai({
+  subsets: ["thai", "latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  display: "swap",
+  variable: "--font-thai",
+});
 import RegisterSW from "./RegisterSW";
 
 export const metadata: Metadata = {
@@ -18,8 +26,8 @@ export const viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="th">
-      <body className="min-h-screen text-gray-900">
+    <html lang="th" className={thaiFont.variable}>
+      <body className="min-h-screen font-sans text-gray-900 antialiased">
         <RegisterSW />
         {children}
       </body>

@@ -10,7 +10,26 @@
 }
 
 body {
-  background: #f5f6fa;
+  background: #fafafa;
+  font-feature-settings: "tnum" 1; /* ตัวเลขกว้างเท่ากัน ให้ยอดเงินในตารางเรียงตรง */
+}
+
+/* ===== ธีมมินิมอลของหน้าระบบหลังบ้าน (เฉพาะใน .app-shell ไม่กระทบหน้าร้านค้าออนไลน์/ใบเสร็จ) ===== */
+@layer base {
+  .app-shell h1 { letter-spacing: -0.01em; }
+  .app-shell :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea) {
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .app-shell :where(input, select, textarea):focus {
+    outline: none;
+    border-color: #6366f1;
+    box-shadow: 0 0 0 3px rgb(99 102 241 / 0.15);
+  }
+  .app-shell :where(input, select, textarea)::placeholder { color: #a1a1aa; }
+  .app-shell :where(button, a) { transition-property: color, background-color, border-color, box-shadow, opacity; transition-duration: .15s; }
+  .app-shell :where(input[type="checkbox"], input[type="radio"]) { accent-color: #4f46e5; }
+  .app-shell :where(thead) th { font-weight: 500; }
+  .app-shell ::selection { background: rgb(99 102 241 / 0.18); }
 }
 
 @media print {

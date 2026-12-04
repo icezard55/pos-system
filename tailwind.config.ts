@@ -1,8 +1,20 @@
 import type { Config } from "tailwindcss";
+import colors from "tailwindcss/colors";
+import defaultTheme from "tailwindcss/defaultTheme";
 const config: Config = {
   content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ["var(--font-thai)", ...defaultTheme.fontFamily.sans],
+      },
+      // เงาแบบมินิมอล: เส้นขอบบางๆ + เงาจางๆ ให้การ์ดดูสะอาดตา
+      boxShadow: {
+        sm: "0 1px 2px 0 rgb(24 24 27 / 0.04), 0 0 0 1px rgb(24 24 27 / 0.06)",
+        DEFAULT: "0 1px 3px 0 rgb(24 24 27 / 0.06), 0 0 0 1px rgb(24 24 27 / 0.06)",
+        md: "0 4px 12px -2px rgb(24 24 27 / 0.08), 0 0 0 1px rgb(24 24 27 / 0.06)",
+        lg: "0 12px 32px -8px rgb(24 24 27 / 0.16), 0 0 0 1px rgb(24 24 27 / 0.06)",
+      },
       borderRadius: {
         sf: "var(--sf-radius)",
         "sf-btn": "var(--sf-btn-radius)",
@@ -11,7 +23,9 @@ const config: Config = {
         "sf-hero": "linear-gradient(135deg, rgb(var(--sf-hero-from)), rgb(var(--sf-hero-to)))",
       },
       colors: {
-        brand: { DEFAULT: "#2563eb", dark: "#1d4ed8" },
+        // โทนกลางสะอาดตา (zinc) แทน gray เดิม + สีหลัก indigo
+        gray: colors.zinc,
+        brand: { DEFAULT: "#4f46e5", dark: "#4338ca", soft: "#eef2ff" },
         // สีธีมหน้าร้านค้าออนไลน์ (กำหนดค่าจริงผ่าน CSS variables ใน src/lib/storefrontThemes.ts)
         sf: {
           primary: "rgb(var(--sf-primary) / <alpha-value>)",

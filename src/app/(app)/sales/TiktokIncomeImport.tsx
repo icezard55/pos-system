@@ -25,6 +25,38 @@ interface SaleLite {
   total: number;
   platform_fee_amount: number;
   platform_fee_actual?: number | null;
+  created_at?: string;
+}
+
+interface Bridge {
+  pStart: string;
+  pEnd: string;
+  sysTotal: number;
+  sysCount: number;
+  notInFile: { n: number; fee: number };
+  dup: { n: number; fee: number };
+  inFileEst: { n: number; sys: number; file: number };
+  inFileApplied: { n: number; sys: number; file: number };
+  outside: { n: number; file: number };
+  noBill: { n: number; file: number };
+  fileTotal: number;
+  fileCount: number;
+}
+
+const bkkDay = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Bangkok" });
+
+// ผลรวมค่าธรรมเนียมในไฟล์แยกตามออเดอร์ (รวมทุกแถวของออเดอร์เดียวกัน) — ใช้กระทบยอดกับระบบ
+function fileTotalsByOrder(raw: Record<string, any>[]) {
+  const m = new Map<string, number>();
+  let grand = 0;
+  for (const r of raw) {
+    const id = String(r[COL.order] ?? "").replace(/[\t\s]/g, "");
+    if (!id) continue;
+    const cost = -num(r[COL.fee]);
+    m.set(id, (m.get(id) ?? 0) + cost);
+    grand += cost;
+  }
+  return { byOrder: m, grand };
 }
 
 const COL = {
@@ -109,6 +141,58 @@ export default function TiktokIncomeImport({
   const [daily, setDaily] = useState<DailyFee[]>([]);
   const [srcFile, setSrcFile] = useState<File | null>(null);
   const [keepFile, setKeepFile] = useState(true);
+  const [bridge, setBridge] = useState<Bridge | null>(null);
+  const [fileOrders, setFileOrders] = useState<{ byOrder: Map<string, number>; grand: number } | null>(null);
+
+  // ดึงบิล TikTok ในระบบ (ตามวันที่ขายในช่วงเดียวกับไฟล์) แล้วทำตารางกระทบยอดกับไฟล์
+  async function buildBridge(ft: { byOrder: Map<string, number>; grand: number }, dayList: string[], matchedBills: Map<string, SaleLite>) {
+    if (dayList.length === 0) return null;
+    const sorted = [...dayList].sort();
+    const pStart = sorted[0], pEnd = sorted[sorted.length - 1];
+    const bills: SaleLite[] = [];
+    for (let from = 0; from < 20000; from += 1000) {
+      const { data, error } = await supabase
+        .from("sales")
+        .select("id, customer_name, channel, status, total, platform_fee_amount, platform_fee_actual, created_at")
+        .eq("channel", "tiktok")
+        .eq("status", "completed")
+        .gte("created_at", `${pStart}T00:00:00+07:00`)
+        .lte("created_at", `${pEnd}T23:59:59.999+07:00`)
+        .order("created_at")
+        .order("id")
+        .range(from, from + 999);
+      if (error) throw error;
+      bills.push(...((data as any) ?? []));
+      if ((data ?? []).length < 1000) break;
+    }
+    const periodMap = new Map<string, SaleLite>();
+    const dup = { n: 0, fee: 0 };
+    let sysTotal = 0;
+    for (const b of bills) {
+      const k = String(b.customer_name ?? "").trim();
+      sysTotal += Number(b.platform_fee_amount ?? 0);
+      if (k && periodMap.has(k)) { dup.n++; dup.fee += Number(b.platform_fee_amount ?? 0); } else periodMap.set(k, b);
+    }
+    const br: Bridge = {
+      pStart, pEnd, sysTotal, sysCount: bills.length, dup,
+      notInFile: { n: 0, fee: 0 },
+      inFileEst: { n: 0, sys: 0, file: 0 },
+      inFileApplied: { n: 0, sys: 0, file: 0 },
+      outside: { n: 0, file: 0 },
+      noBill: { n: 0, file: 0 },
+      fileTotal: ft.grand, fileCount: ft.byOrder.size,
+    };
+    for (const [k, b] of periodMap) if (!ft.byOrder.has(k)) { br.notInFile.n++; br.notInFile.fee += Number(b.platform_fee_amount ?? 0); }
+    for (const [o, fee] of ft.byOrder) {
+      const inP = periodMap.get(o);
+      if (inP) {
+        const bucket = inP.platform_fee_actual != null ? br.inFileApplied : br.inFileEst;
+        bucket.n++; bucket.sys += Number(inP.platform_fee_amount ?? 0); bucket.file += fee;
+      } else if (matchedBills.has(o)) { br.outside.n++; br.outside.file += fee; }
+      else { br.noBill.n++; br.noBill.file += fee; }
+    }
+    return br;
+  }
 
   async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -126,21 +210,35 @@ export default function TiktokIncomeImport({
         throw new Error('ไม่ใช่ไฟล์รายได้ของ TikTok Shop (ไม่พบคอลัมน์ "หมายเลขคำสั่งซื้อ" / "ยอดการชำระเงินทั้งหมด") — ต้องเป็นไฟล์ที่ส่งออกจากเมนู การเงิน → รายได้');
       }
       setDaily(buildDaily(raw));
-      const out: IncomeRow[] = [];
-      const seen = new Set<string>();
+      // ออเดอร์เดียวกันอาจมีหลายแถว (เช่น จ่ายเงินแล้วมีการปรับยอด/คืนเงินตามมา) — รวมทุกแถวเข้าด้วยกัน
+      const agg = new Map<string, IncomeRow>();
       for (const r of raw) {
         const order_no = String(r[COL.order] ?? "").replace(/[\t\s]/g, "");
-        if (!/^\d{10,}$/.test(order_no) || seen.has(order_no)) continue;
-        seen.add(order_no);
-        out.push({
-          order_no,
-          net: num(r[COL.net]),
-          gross: num(r[COL.gross]),
-          fee: Math.abs(num(r[COL.fee])),
-          refunded: num(r[COL.refund]) !== 0,
-          paid_on: parseDay(r[COL.paidAt]),
-        });
+        if (!/^\d{10,}$/.test(order_no)) continue;
+        const day = parseDay(r[COL.paidAt]);
+        const cur = agg.get(order_no);
+        if (!cur) {
+          agg.set(order_no, {
+            order_no,
+            net: num(r[COL.net]),
+            gross: num(r[COL.gross]),
+            fee: -num(r[COL.fee]),
+            refunded: num(r[COL.refund]) !== 0,
+            paid_on: day,
+          });
+        } else {
+          cur.net += num(r[COL.net]);
+          cur.gross += num(r[COL.gross]);
+          cur.fee += -num(r[COL.fee]);
+          cur.refunded = cur.refunded || num(r[COL.refund]) !== 0;
+          if (day && (!cur.paid_on || day > cur.paid_on)) cur.paid_on = day;
+        }
       }
+      const out: IncomeRow[] = [...agg.values()].map((o) => ({
+        ...o,
+        net: Math.round(o.net * 100) / 100,
+        fee: Math.max(0, Math.round(o.fee * 100) / 100),
+      }));
       if (out.length === 0) throw new Error("ไม่พบรายการคำสั่งซื้อในไฟล์");
 
       // ดึงบิล TikTok ทั้งหมดของร้านเพื่อจับคู่ด้วยเลขออเดอร์ (เก็บไว้ในชื่อลูกค้าตอนนำเข้า)
@@ -156,8 +254,12 @@ export default function TiktokIncomeImport({
         if (error) throw error;
         data.push(...(part ?? []));
       }
-      setDbOrders(new Map((data ?? []).map((s: any) => [String(s.customer_name).trim(), s])));
+      const matchedMap = new Map<string, SaleLite>((data ?? []).map((s: any) => [String(s.customer_name).trim(), s]));
+      setDbOrders(matchedMap);
       setRows(out);
+      const ft = fileTotalsByOrder(raw);
+      setFileOrders(ft);
+      try { setBridge(await buildBridge(ft, buildDaily(raw).map((d) => d.paid_on), matchedMap)); } catch { setBridge(null); }
     } catch (err: any) {
       setMsg(err.message ?? String(err));
     } finally {
@@ -215,6 +317,9 @@ export default function TiktokIncomeImport({
           (markReceived ? ` · ทำเครื่องหมายรับเงินแล้ว ${data.received} บิล` : "") +
           (data.not_found?.length ? ` · หาบิลไม่เจอ ${data.not_found.length}` : "");
       }
+      try {
+        if (fileOrders && dbOrders) setBridge(await buildBridge(fileOrders, daily.map((d) => d.paid_on), dbOrders));
+      } catch {}
       setDone(head + dailyNote);
     } catch (err: any) {
       setMsg(err.message ?? String(err));
@@ -249,6 +354,7 @@ export default function TiktokIncomeImport({
             </label>
           )}
           {msg && <p className="mt-3 text-sm text-red-600">{msg}</p>}
+          {done && bridge && <BridgeCard b={bridge} />}
           {done && (
             <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800">
               {done}
@@ -274,6 +380,8 @@ export default function TiktokIncomeImport({
                   {already.length > 0 && <span className="text-gray-500">({already.length} บิลเคยบันทึกแล้ว — จะอัปเดตทับ)</span>}
                 </div>
               </div>
+
+              {bridge && <BridgeCard b={bridge} />}
 
               <div className="max-h-72 overflow-y-auto rounded-xl border">
                 <table className="w-full text-xs">
@@ -336,6 +444,44 @@ export default function TiktokIncomeImport({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function BridgeCard({ b }: { b: Bridge }) {
+  const thd = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit" });
+  const sgn = (n: number) => (n >= 0 ? "+" : "−") + "฿" + baht(Math.abs(n));
+  const estDiff = b.inFileEst.file - b.inFileEst.sys;
+  const appDiff = b.inFileApplied.file - b.inFileApplied.sys;
+  const calc = b.sysTotal - b.notInFile.fee - b.dup.fee + estDiff + appDiff + b.outside.file + b.noBill.file;
+  const ok = Math.abs(calc - b.fileTotal) < 0.01;
+  const Row = ({ label, sub, v, strong }: { label: string; sub?: string; v: string; strong?: boolean }) => (
+    <tr className={strong ? "border-t-2 font-semibold" : "border-t"}>
+      <td className="py-1.5 pr-2">{label}{sub && <span className="block text-[11px] font-normal text-gray-400">{sub}</span>}</td>
+      <td className="py-1.5 text-right whitespace-nowrap">{v}</td>
+    </tr>
+  );
+  return (
+    <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-xs">
+      <p className="mb-1 text-sm font-semibold text-gray-800">กระทบยอดค่าธรรมเนียม: ระบบ ↔ ไฟล์ TikTok</p>
+      <p className="mb-2 text-gray-500">
+        ระบบนับตาม "วันที่ขาย" ส่วนไฟล์ TikTok นับตาม "วันที่ TikTok จ่ายเงิน" ({thd(b.pStart)} – {thd(b.pEnd)}) ตารางนี้แสดงว่าส่วนต่างมาจากไหนทีละบรรทัด
+      </p>
+      <table className="w-full">
+        <tbody>
+          <Row label={`ค่าธรรมเนียมในระบบ (บิล TikTok ที่ขายช่วงนี้ ${b.sysCount} บิล)`} v={"฿" + baht(b.sysTotal)} strong />
+          <Row label={`− บิลที่ขายช่วงนี้แต่ไม่อยู่ในไฟล์ (${b.notInFile.n} บิล)`} sub="TikTok ยังไม่จ่าย หรือจ่ายในไฟล์ช่วงอื่น" v={sgn(-b.notInFile.fee)} />
+          {b.dup.n > 0 && <Row label={`− บิลซ้ำเลขออเดอร์เดียวกัน (${b.dup.n} บิล)`} sub="ในระบบมีสองบิลต่อออเดอร์เดียว ควรตรวจและยกเลิกอันที่ซ้ำ" v={sgn(-b.dup.fee)} />}
+          <Row label={`± บิลที่ยังเป็นค่าประมาณ (${b.inFileEst.n} บิล)`} sub={`ระบบ ฿${baht(b.inFileEst.sys)} → ไฟล์จริง ฿${baht(b.inFileEst.file)} (มักเป็นออเดอร์ที่ถูกคืนเงิน/ยกเลิก หรือยังไม่ได้กดบันทึก)`} v={sgn(estDiff)} />
+          <Row label={`± บิลที่บันทึกค่าจริงแล้ว (${b.inFileApplied.n} บิล)`} sub="ควรเป็น 0 — ถ้าไม่ใช่แปลว่าค่าในไฟล์ต่างจากที่เคยบันทึก" v={sgn(appDiff)} />
+          <Row label={`+ ขายก่อน/หลังช่วงนี้ แต่ TikTok จ่ายในช่วงนี้ (${b.outside.n} ออเดอร์)`} v={sgn(b.outside.file)} />
+          <Row label={`+ ออเดอร์ในไฟล์ที่ไม่มีบิลในระบบ (${b.noBill.n} ออเดอร์)`} sub="ยังไม่ได้นำเข้าไฟล์ออเดอร์ หรือบิลถูกยกเลิกแล้ว" v={sgn(b.noBill.file)} />
+          <Row label={`= ค่าธรรมเนียมในไฟล์ TikTok (${b.fileCount} ออเดอร์)`} sub="รวมค่าส่งสุทธิและค่าคอมมิชชั่นแอฟฟิลิเอตด้วย" v={"฿" + baht(b.fileTotal)} strong />
+        </tbody>
+      </table>
+      <p className={`mt-2 font-medium ${ok ? "text-emerald-700" : "text-red-600"}`}>
+        {ok ? "✓ รวมทุกบรรทัดแล้วตรงกับไฟล์ TikTok 100%" : `⚠️ ผลรวมต่างจากไฟล์ ฿${baht(calc - b.fileTotal)} — แจ้งผู้พัฒนาตรวจ`}
+      </p>
     </div>
   );
 }
